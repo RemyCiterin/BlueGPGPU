@@ -1,0 +1,8 @@
+DMem*
+IMem.hex
+bsim/*
+build/*
+src/simulation.o
+soft/build
+soft/firmware.s
+elf_to_hex/elf_to_hex_*
