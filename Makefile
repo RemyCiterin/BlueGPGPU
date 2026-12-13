@@ -121,7 +121,7 @@ ecppack:
 	ecppack --compress --svf-rowsize 100000 --svf ./build/mkTop.svf \
 		./build/mkTop_out.config ./build/mkTop.bit
 
-# Used to test the performance (FMAX and ressources) of a design named `mkTest` and ignoring the IO
+# Used to test the performance (FMAX and resources) of a design named `mkTest` and ignoring the IO
 # unconstrained pins of the FPGA (assign up-to 365 IO pins randomly)
 .PHONY: test_fmax
 test_fmax: compile

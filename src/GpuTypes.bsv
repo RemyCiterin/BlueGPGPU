@@ -4,9 +4,9 @@ import Fifo::*;
 
 // todo:
 // - better scheduler (pipeling)
-// - floating point unit with controllable width
-// - generic memory interfaces
-// - non blocking caches
+// - floating point units
+// - instruction cache
+// - smaller footprint
 
 typedef 6 LogNumWarp;
 typedef Bit#(LogNumWarp) WarpId;

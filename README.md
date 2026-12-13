@@ -16,10 +16,43 @@ In order to run on unmodified compilers BlueGPGPU use two different techniques f
 synchronization:
 
 1. Explicit synchronization using special synchronization instruction
-    `0b000000010000000000000000000001011`. But the compiler may duplicate such instructions due to
-    optimizations, so the core is made such that a warp can start again when all the treads in a
-    warp reached a synchronization instruction (not necessary the same).
+    `.insn r CUSTOM_0, 0x0, 0x0, zero, zero, zero`.
+    But the compiler may duplicate such instructions due to optimizations, so the core is made
+    such that a warp can start again when all the treads in a warp reached a synchronization
+    instruction (not necessary the same).
 2. Implicit synchronization (also known as thread reconvergence) is made by always choosing the
    thread with the smallest stack pointer/program counter (the concatenation of `pc` and `sp`).
    Doing so the core doesn't depends on compiler generated synchronization points.
 
+
+## Custom instructions
+
+### Synchronization
+
+```c
+void sync() [
+  asm volatile (".insn r CUSTOM_0, 0x0, 0x0, zero, zero, zero");
+}
+```
+
+When some threads in a warp reach a synchronization instruction it must wait that all the threads
+in it's warp reach some synchronization instructions to proceed.
+
+### Counting resources
+
+
+```c
+void NumWarps() [
+  int ret;
+  asm (".insn r CUSTOM_0, 0x0, 0x1, %[ret], zero, zero":[ret]"=r"(ret));
+  return ret;
+}
+
+void WarpSize() [
+  int ret;
+  asm (".insn r CUSTOM_0, 0x0, 0x2, %[ret], zero, zero":[ret]"=r"(ret));
+  return ret;
+}
+```
+
+Returns the size of a warp and the number of warps in a streaming multiprocessor.
