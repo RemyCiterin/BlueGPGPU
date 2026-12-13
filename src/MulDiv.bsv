@@ -39,7 +39,7 @@ interface Multiplier;
   (* always_ready *) method Bool valid;
 endinterface
 
-// Slow but very small multiplier, perform 4 multiplcation steps per cycle
+// Slow but very small multiplier, perform 4 multiplication steps per cycle
 (* synthesize *)
 module mkMultiplier(Multiplier);
   Reg#(Bit#(64)) status <- mkReg(0);

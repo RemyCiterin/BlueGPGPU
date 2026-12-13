@@ -5,7 +5,7 @@ void free(void*);
 
 typedef enum {DEVICE_CPU=0, DEVICE_GPU=1} DEVICE;
 
-// Set the print device as CPU (0) or GPU (1, only availible in verilator)
+// Set the print device as CPU (0) or GPU (1, only available in verilator)
 void set_print_device(int);
 
 void printf(const char*, ...);

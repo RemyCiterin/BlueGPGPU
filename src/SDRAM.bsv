@@ -21,7 +21,7 @@ interface PinsSDRAM;
   method Bit#(1) sdram_csn;  // autorefresh, read, write, modeset, nop,
   method Bit#(1) sdram_wen;  // activate...
 
-  method Bit#(13) sdram_a;  // addresse used to encode the row/column
+  method Bit#(13) sdram_a;  // address used to encode the row/column
 
   method Bit#(2) sdram_ba;  // choose the current bank
 
@@ -98,7 +98,7 @@ endinterface
 module mkControllerSDRAM(ControllerSDRAM);
   Clock clock <- exposeCurrentClock;
 
-  Reg#(Bit#(13)) addresse <- mkReg(0);
+  Reg#(Bit#(13)) address <- mkReg(0);
   Reg#(SDRAM_COMMAND) cmd[2] <- mkCReg(2, NOP);
   Reg#(Bit#(2)) dqmReg <- mkReg(0);
   RWire#(Bit#(2)) dqmClear <- mkRWire;
@@ -147,7 +147,7 @@ module mkControllerSDRAM(ControllerSDRAM);
     action
       if (c == READ || c == AUTOREFRESH) dqmClear.wset(0);
       if (addr matches tagged Valid .a)
-        addresse <= a;
+        address <= a;
       cmd[1] <= c;
       bank <= ba;
     endaction
@@ -160,7 +160,7 @@ module mkControllerSDRAM(ControllerSDRAM);
     method sdram_rasn = pack(cmd[0])[1];
     method sdram_casn = pack(cmd[0])[0];
     method sdram_dqm = dqmReg;
-    method sdram_a = addresse;
+    method sdram_a = address;
     method sdram_ba = bank;
     method sdram_d_in = dataIn._write;
     method sdram_d_en = dataEn;

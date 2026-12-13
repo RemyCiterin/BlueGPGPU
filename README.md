@@ -12,7 +12,7 @@ GPUs.
 
 ## Compiler agnostic architecture
 
-In order to run on unmodified compilers BlueGPGPU use two different technics for warp
+In order to run on unmodified compilers BlueGPGPU use two different techniques for warp
 synchronization:
 
 1. Explicit synchronization using special synchronization instruction

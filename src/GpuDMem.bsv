@@ -1,8 +1,8 @@
 import Connectable::*;
 import BuildVector::*;
-import RvInstr::*;
+import GpuInstr::*;
 import Vector::*;
-import RvAlu::*;
+import GpuAlu::*;
 
 import ClientServer::*;
 import GetPut::*;
@@ -13,7 +13,7 @@ import BRAMCore::*;
 import BuildVector::*;
 
 import GpuTypes::*;
-import CompletionCache::*;
+import GpuCache::*;
 
 // A coalescing request combine the request of multiple threads of a warp, doing so we can do one
 // request in the best case instead of doing `WarpSize` independent requests.
@@ -31,7 +31,7 @@ import CompletionCache::*;
 //    word mode: `address[leader][logBWords+1:2] == i` and
 //      `address[leader][1:0] == address[i][1:0]`
 //
-// The last contraint doesn't enforce the accress mode to allow efficient non-word word-interleaved
+// The last constraint doesn't enforce the access mode to allow efficient non-word word-interleaved
 // stack accesses.
 
 typedef Vector#(WarpSize, Bit#(32)) WarpOperand;
@@ -40,7 +40,7 @@ typedef union tagged {
   // The threads requested consecutives bytes. The i-th thread requested data aligned to i bytes.
   void SameBlockByte;
 
-  // The threads requested consecutives halfs. The i-th thread requested data aligned to 2*i bytes.
+  // The threads requested consecutives halves. The i-th thread requested data aligned to 2*i bytes.
   void SameBlockHalf;
 
   // The threads requested consecutives words, this word can be then use to only use a portion of it
@@ -65,7 +65,7 @@ typedef struct {
   Bool last;
 } CoalescedMemop deriving(Bits);
 
-// Return the maks of SIMT lanes that satisfy a strategy given the leader address
+// Return the masks of SIMT lanes that satisfy a strategy given the leader address
 function WarpMask coalescingEval(
   WarpMask actives,
   WarpMask leader,
@@ -151,10 +151,10 @@ function Bit#(DataBusWidth) coalescingData(
       return pack(bytes);
     end
     SameBlockHalf : begin
-      Vector#(2, Vector#(WarpSize, Bit#(16))) halfs = replicate(replicate(?));
+      Vector#(2, Vector#(WarpSize, Bit#(16))) halves = replicate(replicate(?));
       for (Integer i=0; i < warpSize; i = i + 1)
-        halfs[address[logWarpSize]][i] = truncate(data[i]);
-      return pack(halfs);
+        halves[address[logWarpSize]][i] = truncate(data[i]);
+      return pack(halves);
     end
     SameBlockWord : begin
       WarpOperand words = replicate(?);
@@ -181,9 +181,9 @@ function WarpOperand coalescingRd(
     end
     SameBlockHalf : begin
       Bit#(1) offset = address[logWarpSize];
-      Vector#(2, Vector#(WarpSize, Bit#(16))) halfs = unpack(data);
+      Vector#(2, Vector#(WarpSize, Bit#(16))) halves = unpack(data);
       for (Integer i=0; i < warpSize; i = i + 1)
-        rd[i] = instr.isUnsigned ? zeroExtend(halfs[offset][i]) : signExtend(halfs[offset][i]);
+        rd[i] = instr.isUnsigned ? zeroExtend(halves[offset][i]) : signExtend(halves[offset][i]);
     end
     SameBlockWord : begin
       WarpOperand words = unpack(data);

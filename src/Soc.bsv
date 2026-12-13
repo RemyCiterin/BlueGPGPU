@@ -1,6 +1,3 @@
-import RvInstr::*;
-import RvAlu::*;
-
 import GpuCore::*;
 
 interface SocIfc;

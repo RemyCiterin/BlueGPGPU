@@ -1,5 +1,5 @@
-import RvAlu::*;
-import RvInstr::*;
+import GpuAlu::*;
+import GpuInstr::*;
 import Vector::*;
 
 import FIFOF::*;
@@ -119,7 +119,7 @@ module mkCore(CoreIfc);
     end
   endrule
 
-  // Ensure we can scedule `scheduler` and `wb` at the same time
+  // Ensure we can schedule `scheduler` and `wb` at the same time
   FIFOF#(Exec2WB) wbQ <- mkFIFOF;
 
   Reg#(WarpId) warp <- mkReg(0);
@@ -216,4 +216,11 @@ module mkCore(CoreIfc);
   endrule
 
   method program_counter = global_pc;
+endmodule
+
+
+(* synthesize *)
+module mkTest(CoreIfc);
+  let ifc <- mkCore;
+  return ifc;
 endmodule

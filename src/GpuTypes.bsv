@@ -1,4 +1,4 @@
-import RvInstr::*;
+import GpuInstr::*;
 import Vector::*;
 import Fifo::*;
 
@@ -12,7 +12,7 @@ typedef 6 LogNumWarp;
 typedef Bit#(LogNumWarp) WarpId;
 typedef TExp#(LogNumWarp) NumWarp;
 
-typedef 3 LogWarpSize;
+typedef 2 LogWarpSize;
 typedef TExp#(LogWarpSize) WarpSize;
 typedef Bit#(LogWarpSize) WarpIdx;
 typedef Bit#(WarpSize) WarpMask;

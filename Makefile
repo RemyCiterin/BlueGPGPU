@@ -121,6 +121,15 @@ ecppack:
 	ecppack --compress --svf-rowsize 100000 --svf ./build/mkTop.svf \
 		./build/mkTop_out.config ./build/mkTop.bit
 
+# Used to test the performance (FMAX and ressources) of a design named `mkTest` and ignoring the IO
+# unconstrained pins of the FPGA (assign up-to 365 IO pins randomly)
+.PHONY: test_fmax
+test_fmax: compile
+	yosys -DULX3S -q -p "synth_ecp5 -abc2 -top mkCache -json /tmp/test.json" \
+		build/*.v $(LIB)
+	nextpnr-ecp5 --force --timing-allow-fail --json /tmp/test.json --lpf ulx3s.lpf \
+		--textcfg ./build/mkTop_out.config --85k --package CABGA381 --lpf-allow-unconstrained
+
 .PHONY: clean
 clean:
 	rm -rf build/*

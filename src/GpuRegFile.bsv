@@ -1,4 +1,4 @@
-import RvInstr::*;
+import GpuInstr::*;
 import Vector::*;
 
 import FIFOF::*;

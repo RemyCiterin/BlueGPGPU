@@ -1,7 +1,9 @@
+import ReorderBuffer::*;
 import SearchQueue::*;
 import CachePipe::*;
 import GpuTypes::*;
 import RegFile::*;
+import GetPut::*;
 import Assert::*;
 import Vector::*;
 import FIFOF::*;
@@ -12,8 +14,10 @@ Bool debug = False;
 typedef 8 SetW;
 typedef TSub#(30, TAdd#(LogWarpSize, SetW)) TagW;
 
-typedef 4 LogTransactionQueueLen;
+typedef 3 LogTransactionQueueLen;
 typedef TExp#(LogTransactionQueueLen) TransactionQueueLen;
+
+typedef ROBToken#(TransactionQueueLen) Token;
 
 typedef 4 Ways;
 typedef Bit#(TLog#(Ways)) Way;
@@ -31,18 +35,39 @@ interface Cache_IFC;
   interface DMemSlave slave;
 endinterface
 
-typedef enum {
-  Read, Write, MMIO
+typedef union tagged {
+  void Read;
+  void Write;
+  Token MMIO;
 } DMemResponseKind deriving(Bits, Eq);
 
-typedef enum {
-  Hit, Mis, MMIO
-} Status deriving(Bits, Eq);
+typedef struct {
+  DMemRequest request;
+  Token token;
+  Maybe#(DMemResponse) response;
+} PipelineState deriving(Bits);
 
 (* synthesize *)
 module mkCache(Cache_IFC);
-  CachePipe#(TagW, Ways, SetW, Bit#(DataBusWidth), Tuple2#(DMemRequest, Maybe#(DMemResponse)))
-    pipeline <- mkCachePipe(True);
+  // Pipelined used to store the tags and data
+  CachePipe#(TagW, Ways, SetW, Bit#(DataBusWidth), PipelineState) pipeline <- mkCachePipe(True);
+
+  // Reorder the responses from the cache:
+  // - the responses may be known out of order because of the secondary queue
+  // - but the protocol expect the responses to come in order to the gpu
+  // So this is a buffer that give a token each times we enq something, and that we can use to store
+  // the responses using the `complete` method, and use the `deq` method to read the data in order
+  // It is also used to ensure at most `TransactionQueueLen` requests are inflight at any times.
+  ReorderBuffer#(TransactionQueueLen, DMemResponse) reorderBuffer <- mkReorderBuffer;
+
+  // Hold the secondary mist in two situations:
+  // - multiple requests using the same `set` can be in the cache pipeline at the same time, and in
+  //    case of a mist one can rewrite the tags and invalidate the read that was made for the other.
+  //    So the pipeline emit a dirty bit meaning that the output may be invalid. In this case we
+  //    enqueue the request it to retry it later.
+  // - the `set` is already present in another cache miss, in this case we don't trust the output of
+  //   the pipeline and retry the request when it's set leave the search queue.
+  FIFOF#(Tuple2#(DMemRequest, Token)) secondaryQ <- mkSizedFIFOF(valueof(TransactionQueueLen));
 
   FIFOF#(DMemRequest) fetchQ <- mkLFIFOF;
 
@@ -50,31 +75,31 @@ module mkCache(Cache_IFC);
   rule incr_cycle; cycle <= cycle + 1; endrule
 
   Reg#(Bit#(32)) numHit <- mkReg(0);
-  Reg#(Bit#(32)) numMis <- mkReg(0);
+  Reg#(Bit#(32)) numMis1 <- mkReg(0);
+  Reg#(Bit#(32)) numMis2 <- mkReg(0);
   Reg#(Bit#(32)) numStall <- mkReg(0);
 
-  // Ensure we always have enough buffering to accept new requests
+  // Requests from memory
   FIFOF#(DMemRequest) memRequestQ <- mkLFIFOF;
-  FIFOF#(DMemResponseKind) memResponseKind <- mkSizedFIFOF(valueof(TransactionQueueLen));
+
+  // The type of response we expect to see from memory, the length of this queue must be twice the
+  // size of the reorder buffer because some requests emits a read and a write.
+  FIFOF#(DMemResponseKind) memResponseKind <- mkSizedFIFOF(2*valueof(TransactionQueueLen));
+
+  // The responses from memory, it must be twice the size of the reorder buffer because some
+  // requests emits a read and a write.
   FIFOF#(DMemResponse) memResponseQ <- mkSizedFIFOF(2*valueof(TransactionQueueLen));
 
-  FIFOF#(Tuple2#(DMemRequest, Way))
+  // This queue contains the primary mist
+  FIFOF#(Tuple3#(DMemRequest, Token, Way))
     retryQ <- mkSizedFIFOF(valueof(TransactionQueueLen));
 
-  FIFOF#(void) inflightQ <- mkLSizedFIFOF(valueof(TransactionQueueLen));
-  FIFOF#(Status) statusQ <- mkLSizedFIFOF(valueof(TransactionQueueLen));
-
-  FIFOF#(DMemRequest) gpuRequestQ <- mkLFIFOF;
-  FIFOF#(DMemResponse) gpuResponseIfHitQ <- mkLSizedFIFOF(valueof(TransactionQueueLen));
-  FIFOF#(DMemResponse) gpuResponseIfMMIOQ <- mkLFIFOF;
-  FIFOF#(DMemResponse) gpuResponseIfMisQ <- mkLFIFOF;
-
-  // Hazard detection, ensure we only process one request per set at a time
+  // Hazard detection, ensure we only have one mist per set at any times
   SearchQueue#(TransactionQueueLen, Bit#(SetW)) searchQ <- mkSearchQueue;
 
-  rule receive_mmio if (memResponseKind.first == MMIO);
+  rule receive_mmio if (memResponseKind.first matches tagged MMIO .token);
     if (debug) $display("[%0d] ", cycle, "receive mmio");
-    gpuResponseIfMMIOQ.enq(memResponseQ.first);
+    reorderBuffer.complete(token, memResponseQ.first);
     memResponseKind.deq;
     memResponseQ.deq;
   endrule
@@ -86,35 +111,37 @@ module mkCache(Cache_IFC);
     memResponseQ.deq;
   endrule
 
-  rule stall if (searchQ.search(getSet(gpuRequestQ.first.address)));
-    numStall <= numStall + 1;
-  endrule
-
-  rule enq_primary if (!searchQ.search(getSet(gpuRequestQ.first.address)));
-    if (debug) $display("[%0d] ", cycle, "primary pipeline enq");
-    DMemRequest request = gpuRequestQ.first;
+  rule enq_secondary if (!searchQ.search(getSet(secondaryQ.first.fst.address)));
+    if (debug) $display("[%0d] ", cycle, "secondary pipeline enq");
+    match {.request, .token} = secondaryQ.first;
     Bit#(TagW) tag = getTag(request.address);
     Bit#(SetW) set = getSet(request.address);
-    pipeline.enter(tag, set, Invalid, tuple2(request, Invalid));
-    searchQ.enq(set);
-    inflightQ.enq(?);
-    gpuRequestQ.deq;
+    pipeline.enter(tag, set, Invalid, PipelineState{
+      request:request, token:token, response:Invalid
+    });
+    secondaryQ.deq;
   endrule
 
-  rule deq_primary if (pipeline.snd matches Invalid &&& !fetchQ.notEmpty);
-    dynamicAssert(!pipeline.dirty, "tag should not be dirty");
+  rule deq_primary if (pipeline.response matches Invalid &&& !fetchQ.notEmpty);
     if (debug) $display("[%0d] ", cycle, "primary pipeline deq");
-    DMemRequest request = pipeline.fst;
+    DMemRequest request = pipeline.request;
+    Token token = pipeline.token;
 
     Bit#(TagW) tag = getTag(request.address);
     Bit#(SetW) set = getSet(request.address);
 
     if (request.address < 'h80000000) begin
-      statusQ.enq(MMIO);
+      if (debug) $display("\tmmio");
       memRequestQ.enq(request);
-      memResponseKind.enq(MMIO);
+      memResponseKind.enq(MMIO(token));
       pipeline.deq(False, False, ?, ?);
+    end else if (pipeline.dirty || searchQ.search(set)) begin
+      if (debug) $display("\tsecondary miss");
+      secondaryQ.enq(tuple2(request, token));
+      pipeline.deq(False, False, ?, ?);
+      numMis2 <= numMis2 + 1;
     end else if (pipeline.tag == Valid(tag)) begin
+      if (debug) $display("\thit");
       // Hit: perform the request
       Vector#(TMul#(4, WarpSize), Bit#(8)) block = unpack(pipeline.data);
 
@@ -123,15 +150,16 @@ module mkCache(Cache_IFC);
           block[i] = request.data[8*i+7:8*i];
       end
 
-      statusQ.enq(Hit);
       pipeline.deq(False, True, ?, pack(block));
-      gpuResponseIfHitQ.enq(DMemResponse{data: pipeline.data});
+      reorderBuffer.complete(token, DMemResponse{data: pipeline.data});
       numHit <= numHit + 1;
 
       if (numHit % 10000 == 0)
-        $display("[%0d] hit: %0d mis: %0d stall: %0d", cycle, numHit, numMis, numStall);
+        $display("[%0d] hit: %0d mist: %0d / %0d stall: %0d",
+          cycle, numHit, numMis1, numMis2, numStall);
     end else begin
-      // Mis: flush the current cache line and fetch the new one
+      if (debug) $display("\tprimary mist");
+      // Mist: flush the current cache line and fetch the new one
       DMemRequest fetch_request = DMemRequest {
         address: request.address,
         writeEnable: False,
@@ -148,19 +176,18 @@ module mkCache(Cache_IFC);
 
       if (isValid(pipeline.tag)) memResponseKind.enq(Write);
       if (isValid(pipeline.tag)) memRequestQ.enq(evict_request);
-      retryQ.enq(tuple2(request, pipeline.way));
+      retryQ.enq(tuple3(request, token, pipeline.way));
       pipeline.deq(True, False, Invalid, ?);
       fetchQ.enq(fetch_request);
-      numMis <= numMis + 1;
-      statusQ.enq(Mis);
+      numMis1 <= numMis1 + 1;
+      searchQ.enq(set);
     end
   endrule
 
-  // We receive a reponse from memory following a cache miss, we have to retry the request
-  (* descending_urgency="enq_retry,enq_primary" *)
+  // We receive a response from memory following a cache miss, we have to retry the request
   rule enq_retry if (memResponseKind.first == Read);
-    if (debug) $display("[%0d] ", cycle, "secondary pipeline enq");
-    match {.request, .way} = retryQ.first;
+    if (debug) $display("[%0d] ", cycle, "retry pipeline enq");
+    match {.request, .token, .way} = retryQ.first;
     let response = memResponseQ.first;
     memResponseKind.deq;
     memResponseQ.deq;
@@ -168,13 +195,17 @@ module mkCache(Cache_IFC);
 
     Bit#(TagW) tag = getTag(request.address);
     Bit#(SetW) set = getSet(request.address);
-    pipeline.enter(tag, set, Valid(way), tuple2(request, Valid(response)));
+    pipeline.enter(tag, set, Valid(way), PipelineState{
+      request:request, token: token, response: Valid(response)
+    });
   endrule
 
-  rule deq_retry if (pipeline.snd matches tagged Valid .mem_response);
+  rule deq_retry if (pipeline.response matches tagged Valid .mem_response);
+    if (debug) $display("[%0d] ", cycle, "retry pipeline deq");
     dynamicAssert(!pipeline.dirty, "tag should not be dirty");
-    if (debug) $display("[%0d] ", cycle, "secondary pipeline deq");
-    DMemRequest request = pipeline.fst;
+    DMemRequest request = pipeline.request;
+    Token token = pipeline.token;
+    searchQ.deq;
 
     Vector#(TMul#(4, WarpSize), Bit#(8)) response = unpack(mem_response.data);
 
@@ -184,7 +215,7 @@ module mkCache(Cache_IFC);
     end
 
     pipeline.deq(True, True, Valid(getTag(request.address)), pack(response));
-    gpuResponseIfMisQ.enq(mem_response);
+    reorderBuffer.complete(token, mem_response);
   endrule
 
   rule fetch_req;
@@ -192,6 +223,9 @@ module mkCache(Cache_IFC);
     memResponseKind.enq(Read);
     fetchQ.deq;
   endrule
+
+  Reg#(Bit#(32)) req_count <- mkReg(0);
+  Reg#(Bit#(32)) resp_count <- mkReg(0);
 
   interface DMemMaster master;
     interface FifoO request;
@@ -208,32 +242,26 @@ module mkCache(Cache_IFC);
 
   interface DMemSlave slave;
     interface FifoI request;
-      method canEnq = gpuRequestQ.notFull;
+      method canEnq = reorderBuffer.canEnter;
       method Action enq(DMemRequest request);
-        if (debug) $display("[%0d] ", cycle, "enq");
-        gpuRequestQ.enq(request);
+        if (debug) $display("[%0d] %d-nth request ", cycle, req_count, "primary pipeline enq ");
+        Token token <- reorderBuffer.enter;
+        Bit#(TagW) tag = getTag(request.address);
+        Bit#(SetW) set = getSet(request.address);
+        pipeline.enter(tag, set, Invalid, PipelineState{
+          request:request, token:token, response:Invalid
+        });
+        req_count <= req_count+1;
       endmethod
     endinterface
 
     interface FifoO response;
-      method canDeq = statusQ.notEmpty;
-      method first =
-        case (statusQ.first) matches
-          MMIO : gpuResponseIfMMIOQ.first;
-          Hit : gpuResponseIfHitQ.first;
-          Mis : gpuResponseIfMisQ.first;
-        endcase;
+      method canDeq = reorderBuffer.canDeq;
+      method first = reorderBuffer.first;
       method Action deq;
-        if (debug) $display("[%0d] ", cycle, "deq");
-        inflightQ.deq;
-        searchQ.deq;
-        statusQ.deq;
-
-        case (statusQ.first) matches
-          MMIO : gpuResponseIfMMIOQ.deq;
-          Hit : gpuResponseIfHitQ.deq;
-          Mis : gpuResponseIfMisQ.deq;
-        endcase
+        if (debug) $display("[%0d] %d-nth response ", cycle, resp_count, "deq");
+        resp_count <= resp_count + 1;
+        reorderBuffer.deq;
       endmethod
     endinterface
   endinterface

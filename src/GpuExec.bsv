@@ -1,5 +1,5 @@
-import RvInstr::*;
-import RvAlu::*;
+import GpuInstr::*;
+import GpuAlu::*;
 
 import FIFOF::*;
 import Vector::*;

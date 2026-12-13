@@ -1,5 +1,5 @@
 import GpuTypes::*;
-import RvInstr::*;
+import GpuInstr::*;
 import FIFOF::*;
 
 import BRAMCore::*;
