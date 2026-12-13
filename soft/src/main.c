@@ -1,6 +1,5 @@
 #include <stdint.h>
 #include <stdbool.h>
-#include <alloca.h>
 #include "stdlib.h"
 #include "stats.h"
 #include "geometry.h"
@@ -31,12 +30,18 @@ int matA[SIZE][SIZE] __attribute__((aligned(32))) __attribute__((section(".data"
 int matB[SIZE][SIZE] __attribute__((aligned(32))) __attribute__((section(".data")));
 int matC[SIZE][SIZE] __attribute__((aligned(32))) __attribute__((section(".data")));
 
+static inline int thread() {
+  int ret;
+  asm volatile ("mv %[ret],tp":[ret]"=r"(ret));
+  return ret;
+}
+
 int main() {
   timestamp_t before;
   timestamp_t after;
   init_timestamp(&before);
 
-  int register tp asm("tp");
+  int register tp = thread();
 
   for (int i=0; i < SIZE; i++) {
     for (int j=0; j < SIZE; j++) {

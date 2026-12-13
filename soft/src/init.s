@@ -24,9 +24,3 @@ _start:
 .section .data
 _sync:
   .word 0
-
-#.section .data
-#.align 4
-#  .skip 0x1000000
-#stack_top:
-#  .skip 0x100
